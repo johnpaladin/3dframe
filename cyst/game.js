@@ -44,7 +44,7 @@ void lens(vec2 p, out float s, out float n, out float e){
 // 按壓凹陷、漣漪、呼吸:皮膚的柔軟回應
 float extraH(vec2 pp){
   vec2 dq=pp-uPress.xy;
-  float h=-uPress.z*0.085*exp(-dot(dq,dq)/0.11);
+  float h=-uPress.z*0.13*exp(-dot(dq,dq)/0.16);
   float rr=length(pp-uRip.xy);
   h+=uRip.z*sin(rr*15.0-uRip.w*12.0)*exp(-rr*1.7);
   h+=0.0035*sin(uTime*1.5+pp.x*1.4+pp.y*0.9);
@@ -54,7 +54,7 @@ vec3 skinSurf(vec2 p){
   float s,n,e; lens(p,s,n,e);
   float inS=1.0-smoothstep(0.9,1.2,abs(s));
   float lip=uA*0.055*exp(-max(e,0.0)/0.07)*inS;
-  float roll=uA*0.022*exp(-pow((e-0.03)/0.03,2.0))*inS*step(0.0,e);
+  float roll=uA*0.03*exp(-pow((e-0.03)/0.03,2.0))*inS*step(0.0,e);
   vec2 pr=vec2(-uD.y,uD.x);
   vec2 pp=p+pr*sign(n)*lip*0.9;
   return vec3(pp.x, domeH(pp)-lip+roll+extraH(pp), pp.y);
@@ -136,7 +136,7 @@ void main(){
   float inS0=1.0-smoothstep(0.9,1.2,abs(ct));
   float lip0=uA*0.055*inS0;
   vec2 lpp=lp+pr*sign(st)*lip0*0.9;
-  float topY=domeH(lpp)-lip0+uA*0.022*0.368*inS0+extraH(lpp);
+  float topY=domeH(lpp)-lip0+uA*0.03*0.368*inS0+extraH(lpp);
   vec2 cp=uD*0.41*ct+pr*0.41*st;
   float k=smoothstep(0.0,1.0,aV);
   vec2 xz=mix(lpp,cp,k);
@@ -193,7 +193,7 @@ vec3 sacP(vec3 d){
   float bump=0.045*(fbm3(d*2.2+1.7)-0.5)+0.012*(vn3(d*6.0)-0.5);
   vec3 q=d*(1.0+bump);
   float dd=2.0-2.0*dot(d,uToolD.xyz);
-  q-=uToolD.xyz*uToolD.w*0.24*exp(-dd/0.12);                       // 按壓:柔軟地凹下去
+  q-=uToolD.xyz*uToolD.w*0.28*exp(-dd/0.13);                       // 按壓:柔軟地凹下去
   q+=d*uToolD.w*0.06*exp(-pow(dd-0.42,2.0)/0.05);                   // 周圍鼓起(體積守恆)
   float w=0.5+0.5*d.y;
   q+=uJelly*(w*w);                                                  // 慣性拖尾:上半部慢半拍
