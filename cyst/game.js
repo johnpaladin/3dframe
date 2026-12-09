@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 
 const SAC_BASE = new THREE.Vector3(0, -0.56, 0);
-const SAC_SCALE = new THREE.Vector3(0.47, 0.45, 0.45);
+const SAC_SCALE = new THREE.Vector3(0.53, 0.50, 0.50);
 const NN = 44;
 
 /* ---------------- GLSL 共用 ---------------- */
@@ -258,7 +258,7 @@ void main(){
       float rr=(r+warp)*13.0; float fr=fract(rr);
       float fold=smoothstep(0.0,0.5,fr)*smoothstep(1.0,0.5,fr);
       vec3 ker=mix(vec3(0.93,0.87,0.74),vec3(1.0,0.985,0.95),fold);
-      ker*=1.0-0.20*(smoothstep(0.12,0.0,fr)+smoothstep(0.88,1.0,fr));
+      ker*=1.0-0.14*(smoothstep(0.12,0.0,fr)+smoothstep(0.88,1.0,fr));
       ker*=0.95+0.07*sin(ang*7.0+r*18.0+warp*10.0)*smoothstep(0.2,0.9,r);
       float rim=smoothstep(0.0,0.30,edge-0.078);
       ker*=mix(0.78,1.0,rim);                                   // 貼近囊壁處的暗部
@@ -279,6 +279,7 @@ void main(){
     if(!drawn && uPd<0.04){
       float nh=sqrt(max(0.0016-uPd*uPd,0.0)); float du=abs(u-uU0);
       float yn0=uSacP.y+0.25, yn1=uSacP.y+0.70;
+      yn1=min(yn1,top+0.002);
       if(du<nh+0.010 && y>yn0 && y<yn1){
         vec3 nc=mix(vec3(0.99,0.96,0.88),vec3(0.92,0.86,0.74),vn2(vec2(u*80.0,y*10.0)));
         nc=mix(nc,vec3(0.78,0.79,0.84),smoothstep(nh-0.010,nh,du));
