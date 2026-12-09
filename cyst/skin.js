@@ -220,7 +220,7 @@ vec3 cutExtras(vec3 col, vec2 p, float yT){
   float u=(p.y>cc.y+uR*0.6) ? p.y*40.0 : ang*max(uR,0.08)*40.0;
   vec2 cell=vec2(fract(u)-0.5, clamp(d/uWall,0.,1.)-0.5);
   float nuc=smoothstep(0.30,0.16,length(cell*vec2(1.0,0.9)));
-  vec3 wc=vec3(0.985,0.93,0.90);
+  vec3 wc=vec3(0.99,0.93,0.74);
   wc=mix(wc, vec3(0.88,0.62,0.72), nuc*0.55);
   wc=mix(wc, vec3(0.62,0.34,0.42), smoothstep(0.007,0.0,d));
   wc=mix(wc, vec3(0.74,0.38,0.50), smoothstep(uWall-0.008,uWall,d)*0.9);
