@@ -1,0 +1,571 @@
+// 粉瘤摘除遊戲:① 劃開 → ② 剝離囊壁 → ③ 取出
+// 皮膚為頂視的手術視野;囊袋是真 3D 物件,囊壁剝離程度由 44 個黏連點驅動(shader 內即時渲染)。
+import * as THREE from 'three';
+
+const SAC_BASE = new THREE.Vector3(0, -0.56, 0);
+const SAC_SCALE = new THREE.Vector3(0.47, 0.45, 0.45);
+const NN = 44;
+
+/* ---------------- GLSL 共用 ---------------- */
+const NOISE = /* glsl */`
+float h21(vec2 p){ p=fract(p*vec2(123.34,456.21)); p+=dot(p,p+45.32); return fract(p.x*p.y); }
+float vn2(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.-2.*f);
+  return mix(mix(h21(i),h21(i+vec2(1.,0.)),f.x),mix(h21(i+vec2(0.,1.)),h21(i+vec2(1.,1.)),f.x),f.y); }
+float fbm2(vec2 p){ float s=0.,a=.5; for(int i=0;i<5;i++){ s+=a*vn2(p); p=p*2.03+vec2(7.1,3.7); a*=.5; } return s; }
+float h31(vec3 p){ p=fract(p*vec3(.1031,.1030,.0973)); p+=dot(p,p.yxz+33.33); return fract((p.x+p.y)*p.z); }
+float vn3(vec3 p){ vec3 i=floor(p), f=fract(p); f=f*f*(3.-2.*f);
+  return mix(mix(mix(h31(i),h31(i+vec3(1.,0.,0.)),f.x),mix(h31(i+vec3(0.,1.,0.)),h31(i+vec3(1.,1.,0.)),f.x),f.y),
+             mix(mix(h31(i+vec3(0.,0.,1.)),h31(i+vec3(1.,0.,1.)),f.x),mix(h31(i+vec3(0.,1.,1.)),h31(i+vec3(1.,1.,1.)),f.x),f.y),f.z); }
+float fbm3(vec3 p){ float s=0.,a=.5; for(int i=0;i<4;i++){ s+=a*vn3(p); p=p*2.02+vec3(5.2,1.3,3.7); a*=.5; } return s; }
+vec2 h22(vec2 p){ float n=h21(p); return vec2(n,h21(p+n+17.3)); }
+vec3 voro(vec2 p){ vec2 ip=floor(p), fp=fract(p); float f1=8., f2=8.;
+  for(int j=-1;j<=1;j++) for(int i=-1;i<=1;i++){ vec2 g=vec2(float(i),float(j)); vec2 o=h22(ip+g); vec2 r=g+o*.85+.075-fp; float d=dot(r,r);
+    if(d<f1){ f2=f1; f1=d; } else if(d<f2){ f2=d; } }
+  return vec3(sqrt(f1), sqrt(f2)-sqrt(f1), 0.); }
+`;
+
+const WOUND = /* glsl */`
+uniform vec2 uC, uD; uniform float uL, uA, uHw;
+float domeH(vec2 p){ return 0.2*exp(-dot(p,p)/0.35); }
+void lens(vec2 p, out float s, out float n, out float e){
+  vec2 q=p-uC; vec2 pr=vec2(-uD.y,uD.x);
+  s=dot(q,uD)/(max(uL,0.001)*0.5); n=dot(q,pr);
+  e=abs(n)-uA*uHw*sqrt(max(1.0-s*s,0.0));
+}
+`;
+
+/* ---------------- 皮膚 ---------------- */
+const SKIN_VERT = WOUND + /* glsl */`
+varying vec3 vP; varying vec3 vN; varying vec2 vXZ;
+void main(){
+  vec2 p=position.xz; float s,n,e; lens(p,s,n,e);
+  float inS=1.0-smoothstep(0.9,1.2,abs(s));
+  float lip=uA*0.055*exp(-max(e,0.0)/0.07)*inS;
+  vec2 pr=vec2(-uD.y,uD.x);
+  vec2 pp=p+pr*sign(n)*lip*0.9;
+  float h=domeH(pp)-lip;
+  vec2 g=-2.0*pp/0.35*domeH(pp);
+  vN=normalize(vec3(-g.x,1.0,-g.y));
+  vP=vec3(pp.x,h,pp.y); vXZ=p;
+  gl_Position=projectionMatrix*viewMatrix*vec4(vP,1.0);
+}`;
+
+const SKIN_FRAG = WOUND + NOISE + /* glsl */`
+precision highp float;
+uniform float uCut, uGuide, uTime; uniform vec2 uP0, uP1;
+varying vec3 vP; varying vec3 vN; varying vec2 vXZ;
+float segD(vec2 p, vec2 a, vec2 b){ vec2 pa=p-a, ba=b-a; float h=clamp(dot(pa,ba)/max(dot(ba,ba),1e-5),0.,1.); return length(pa-ba*h); }
+void main(){
+  float s,n,e; lens(vXZ,s,n,e);
+  float inL=step(abs(s),1.0);
+  if(inL>0.5 && e<0.0 && uA>0.002) discard;
+  vec2 q=vXZ;
+  vec3 v=voro(q*13.0+vec2(3.,7.));
+  vec3 col=mix(vec3(0.94,0.76,0.70), vec3(0.965,0.82,0.76), fbm2(q*5.));
+  col*=1.0-0.075*(1.0-smoothstep(0.0,0.09,v.y));
+  col*=0.96+0.08*vn2(q*80.);
+  // 開口(黑頭)
+  float pd=length(vXZ);
+  col=mix(col, vec3(0.80,0.60,0.56), smoothstep(0.075,0.04,pd)*0.7);
+  col=mix(col, vec3(0.10,0.07,0.06), smoothstep(0.036,0.026,pd));
+  // 切口邊緣
+  float edge=smoothstep(0.035,0.0,e)*inL*step(0.002,uA);
+  col=mix(col, vec3(0.97,0.80,0.74), edge*0.85);
+  col=mix(col, vec3(0.72,0.10,0.13), smoothstep(0.009,0.0,e)*inL*step(0.002,uA));
+  float thin=smoothstep(0.007,0.0,abs(n))*inL*step(0.01,uL)*(1.0-smoothstep(0.0,0.2,uA));
+  col=mix(col, vec3(0.65,0.08,0.10), thin);
+  // 虛線導引(沿皮膚張力線通過開口)
+  if(uGuide>0.5){
+    float gx=abs(vXZ.x), gz=abs(vXZ.y);
+    float dash=step(0.5,fract(vXZ.x*7.0));
+    float on=smoothstep(0.012,0.004,gz)*step(gx,0.78)*dash;
+    float cap=smoothstep(0.03,0.018,length(vec2(gx-0.78,gz)));
+    float pulse=0.75+0.25*sin(uTime*3.0);
+    col=mix(col, vec3(1.0,0.98,0.95), max(on,cap)*0.85*pulse);
+  }
+  // 拖曳中的切線
+  if(uCut>0.5){
+    float d=segD(vXZ,uP0,uP1);
+    col=mix(col, vec3(0.80,0.08,0.12), smoothstep(0.013,0.006,d));
+    col=mix(col, vec3(1.0,0.85,0.8), smoothstep(0.022,0.012,length(vXZ-uP1))*0.9);
+  }
+  vec3 N=normalize(vN);
+  vec3 L=normalize(vec3(-0.4,0.85,0.5)); vec3 V=normalize(cameraPosition-vP);
+  float dif=max(dot(N,L),0.0);
+  float sp=pow(max(dot(normalize(L+V),N),0.0),36.0);
+  col=col*(0.66+0.42*dif)+0.10*sp;
+  gl_FragColor=vec4(col,1.0);
+}`;
+
+/* ---------------- 切口壁(皮膚切面 → 囊袋口) ---------------- */
+const WALL_VERT = WOUND + /* glsl */`
+attribute float aTh; attribute float aV;
+varying float vV; varying vec3 vP;
+void main(){
+  vec2 pr=vec2(-uD.y,uD.x);
+  float ct=cos(aTh), st=sin(aTh);
+  vec2 lp=uC+uD*(uL*0.5)*ct+pr*(uA*uHw*st);
+  float lip0=uA*0.055*(1.0-smoothstep(0.9,1.2,abs(ct)));
+  vec2 lpp=lp+pr*sign(st)*lip0*0.9;
+  float topY=domeH(lpp)-lip0;
+  vec2 cp=uD*0.41*ct+pr*0.41*st;
+  float k=smoothstep(0.0,1.0,aV);
+  vec2 xz=mix(lpp,cp,k);
+  float y=mix(topY,-0.14,pow(aV,0.85));
+  vV=aV; vP=vec3(xz.x,y,xz.y);
+  gl_Position=projectionMatrix*viewMatrix*vec4(vP,1.0);
+}`;
+
+const WALL_FRAG = NOISE + /* glsl */`
+precision highp float;
+uniform float uBlood;
+varying float vV; varying vec3 vP;
+void main(){
+  vec3 N=normalize(cross(dFdx(vP),dFdy(vP)));
+  vec3 V=normalize(cameraPosition-vP); if(dot(N,V)<0.) N=-N;
+  float v=vV;
+  vec3 rim=vec3(0.98,0.82,0.76), mid=vec3(0.90,0.50,0.50), deep=vec3(0.52,0.16,0.19);
+  vec3 col=mix(rim,mid,smoothstep(0.03,0.28,v)); col=mix(col,deep,smoothstep(0.35,0.95,v));
+  float fat=smoothstep(0.30,0.40,v)*smoothstep(0.62,0.52,v);
+  col=mix(col, vec3(0.92,0.74,0.36), fat*0.18*(0.5+0.5*vn2(vP.xz*18.0+v*6.0)));
+  col*=0.88+0.2*fbm2(vec2(vP.x*9.0+vP.z*7.0, v*14.0));
+  col=mix(col, vec3(0.62,0.04,0.07), uBlood*smoothstep(0.1,0.8,v)*0.6);
+  vec3 L=normalize(vec3(-0.4,0.85,0.5));
+  float dif=max(dot(N,L),0.0);
+  float sp=pow(max(dot(normalize(L+V),N),0.0),30.0);
+  col=col*(0.45+0.55*dif)*(1.0-0.45*smoothstep(0.2,1.0,v))+0.10*sp;
+  gl_FragColor=vec4(col,1.0);
+}`;
+
+/* ---------------- 囊袋周圍的空腔 ---------------- */
+const CAV_VERT = /* glsl */`
+varying vec3 vWP;
+void main(){ vec4 wp=modelMatrix*vec4(position,1.0); vWP=wp.xyz; gl_Position=projectionMatrix*viewMatrix*wp; }`;
+const CAV_FRAG = NOISE + /* glsl */`
+precision highp float;
+uniform float uBlood;
+varying vec3 vWP;
+void main(){
+  if(vWP.y>-0.14) discard;
+  float t=smoothstep(-0.14,-1.1,vWP.y);
+  vec3 col=mix(vec3(0.88,0.44,0.44), vec3(0.40,0.11,0.14), t);
+  col*=0.85+0.3*fbm3(vWP*11.0);
+  float vein=smoothstep(0.03,0.0,abs(fbm3(vWP*6.0+2.0)-0.5));
+  col=mix(col, vec3(0.70,0.18,0.22), vein*0.35);
+  col=mix(col, vec3(0.55,0.03,0.06), uBlood*0.7);
+  gl_FragColor=vec4(col,1.0);
+}`;
+
+/* ---------------- 囊袋(核心) ---------------- */
+const SAC_VERT = NOISE + /* glsl */`
+uniform vec4 uToolD; uniform float uTime, uWob;
+varying vec3 vDir; varying vec3 vWP; varying vec3 vWN;
+void main(){
+  vec3 d=normalize(position);
+  float bump=0.045*(fbm3(d*2.2+1.7)-0.5)+0.012*(vn3(d*6.0)-0.5);
+  vec3 q=d*(1.0+bump);
+  float dd=2.0-2.0*dot(d,uToolD.xyz);
+  q*=1.0-uToolD.w*0.10*exp(-dd/0.06);
+  q*=1.0+uWob*0.025*sin(uTime*16.0+d.y*7.0+d.x*5.0);
+  vDir=d;
+  vec4 wp=modelMatrix*vec4(q,1.0); vWP=wp.xyz;
+  mat3 nm=transpose(inverse(mat3(modelMatrix)));
+  vWN=normalize(nm*d);
+  gl_Position=projectionMatrix*viewMatrix*wp;
+}`;
+
+const SAC_FRAG = NOISE + /* glsl */`
+vec3 perturb(vec3 N, vec3 p, float h){
+  vec3 dpdx=dFdx(p), dpdy=dFdy(p); float dhx=dFdx(h), dhy=dFdy(h);
+  vec3 r1=cross(dpdy,N), r2=cross(N,dpdx); float det=dot(dpdx,r1);
+  return normalize(abs(det)*N - sign(det)*(dhx*r1+dhy*r2));
+}
+
+
+precision highp float;
+uniform vec4 uNodes[${NN}];
+uniform vec4 uToolD, uToolC;
+uniform float uLower, uDamage, uTime;
+varying vec3 vDir; varying vec3 vWP; varying vec3 vWN;
+void main(){
+  vec3 d=normalize(vDir);
+  float sum=0.0;
+  for(int i=0;i<${NN};i++){ float dd=2.0-2.0*dot(d,uNodes[i].xyz); sum+=uNodes[i].w*exp(-dd/0.16); }
+  sum+=uLower*smoothstep(-0.30,-0.65,d.y)*1.6;
+  float att=smoothstep(0.12,0.85,1.0-exp(-sum*1.5));
+
+  vec3 N=normalize(vWN);
+  float hgt=fbm3(d*11.0)*0.012;
+  N=perturb(N,vWP,hgt);
+  vec3 V=normalize(cameraPosition-vWP);
+  float fres=pow(1.0-max(dot(N,V),0.0),3.0);
+
+  // 囊壁(已剝離):珍珠白、濕亮、可見微血管,透出內部角質
+  vec3 wall=vec3(0.975,0.945,0.92);
+  float vn=abs(fbm3(d*7.0+3.0)-0.5);
+  wall=mix(wall, vec3(0.84,0.36,0.42), smoothstep(0.035,0.0,vn)*0.55);
+  wall=mix(wall, vec3(0.96,0.87,0.64), 0.20*(1.0-fres));
+  wall=mix(wall, vec3(0.86,0.80,0.94), fres*0.55);
+
+  // 黏連組織(未剝離):粉紅帶白色纖維
+  float streak=smoothstep(0.42,0.78,fbm3(vec3(d.x*16.0,d.y*4.0,d.z*16.0)+1.0));
+  vec3 tis=mix(vec3(0.84,0.36,0.38), vec3(0.97,0.74,0.68), streak);
+  tis=mix(tis, vec3(0.66,0.16,0.20), smoothstep(0.7,0.9,fbm3(d*9.0+7.0))*0.5);
+
+  vec3 col=mix(wall,tis,att);
+  col=mix(col, vec3(0.92,0.70,0.40), uDamage*0.45*smoothstep(0.4,0.8,fbm3(d*5.0+uTime*0.0)));
+
+  vec3 L=normalize(vec3(-0.4,0.85,0.5));
+  float dif=max(dot(N,L),0.0);
+  vec3 H=normalize(L+V);
+  float sp=pow(max(dot(H,N),0.0),80.0)*mix(1.0,0.25,att);
+  float sp2=pow(max(dot(H,N),0.0),14.0)*0.08;
+  col=col*(0.52+0.55*dif)+vec3(1.0,0.97,0.92)*(sp*0.85+sp2);
+  col+=fres*0.10*(1.0-att);
+  // 囊壁輪廓
+  col*=1.0-0.22*smoothstep(0.55,1.0,fres)*(1.0-att);
+
+  // 器械游標環
+  float td=sqrt(max(2.0-2.0*dot(d,uToolC.xyz*0.0+uToolD.xyz),0.0));
+  float ring=smoothstep(0.035,0.0,abs(td-0.30))*step(0.5,uToolC.w);
+  col=mix(col, vec3(0.1,0.75,0.4), 0.0);
+  gl_FragColor=vec4(col,1.0);
+  gl_FragColor.rgb=mix(gl_FragColor.rgb, vec3(1.0), 0.0);
+  gl_FragColor.rgb=mix(gl_FragColor.rgb, uToolC.rgb, ring*0.85);
+}`;
+
+/* ---------------- 遊戲主體 ---------------- */
+export function createGame(renderer, hud) {
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(36, 1, 0.1, 50);
+  const camBase = new THREE.Vector3(0, 3.9, 3.3);
+  const camLook = new THREE.Vector3(0, -0.1, 0.1);
+  camera.position.copy(camBase); camera.lookAt(camLook);
+
+  scene.add(new THREE.HemisphereLight(0xfff4e6, 0xd9b8a0, 1.2));
+  const key = new THREE.DirectionalLight(0xffffff, 1.4); key.position.set(-1.5, 4, 2); scene.add(key);
+
+  // 共用的切口參數
+  const U = {
+    uC: { value: new THREE.Vector2() }, uD: { value: new THREE.Vector2(1, 0) },
+    uL: { value: 0.001 }, uA: { value: 0 }, uHw: { value: 0.45 },
+    uCut: { value: 0 }, uP0: { value: new THREE.Vector2() }, uP1: { value: new THREE.Vector2() },
+    uGuide: { value: 1 }, uTime: { value: 0 }, uBlood: { value: 0 },
+  };
+
+  // 皮膚
+  const skinGeo = new THREE.PlaneGeometry(4.6, 3.1, 230, 156); skinGeo.rotateX(-Math.PI / 2);
+  const skin = new THREE.Mesh(skinGeo, new THREE.ShaderMaterial({ uniforms: U, vertexShader: SKIN_VERT, fragmentShader: SKIN_FRAG, side: THREE.DoubleSide }));
+  skin.frustumCulled = false; scene.add(skin);
+  // 皮膚切塊的側面(表皮 / 真皮 / 脂肪 / 筋膜),讓它像一塊組織
+  {
+    const c = document.createElement('canvas'); c.width = 8; c.height = 256; const g = c.getContext('2d');
+    const gr = g.createLinearGradient(0, 0, 0, 256);
+    [[0, '#d9a09c'], [0.03, '#e8b3ab'], [0.04, '#f0b8ae'], [0.50, '#eaa59d'], [0.52, '#f0cc66'], [0.80, '#e6b948'], [0.84, '#d98d8c'], [1, '#b9686e']].forEach(([p, col]) => gr.addColorStop(p, col));
+    g.fillStyle = gr; g.fillRect(0, 0, 8, 256);
+    const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
+    const mat = new THREE.MeshBasicMaterial({ map: tex, side: THREE.DoubleSide });
+    const hx = 2.3, hz = 1.55, H = 1.9;
+    const mk = (w, px, pz, ry) => { const m = new THREE.Mesh(new THREE.PlaneGeometry(w, H), mat); m.position.set(px, -H / 2, pz); m.rotation.y = ry; scene.add(m); };
+    mk(2 * hx, 0, hz, 0); mk(2 * hx, 0, -hz, Math.PI); mk(2 * hz, hx, 0, Math.PI / 2); mk(2 * hz, -hx, 0, -Math.PI / 2);
+    const floor = new THREE.Mesh(new THREE.PlaneGeometry(2 * hx, 2 * hz), new THREE.MeshBasicMaterial({ color: 0xb9686e })); floor.rotation.x = -Math.PI / 2; floor.position.y = -H; scene.add(floor);
+  }
+
+  // 切口壁
+  {
+    const th = 160, vv = 14, pos = [], aTh = [], aV = [], idx = [];
+    for (let j = 0; j <= vv; j++) for (let i = 0; i <= th; i++) { pos.push(0, 0, 0); aTh.push((i / th) * Math.PI * 2); aV.push(j / vv); }
+    for (let j = 0; j < vv; j++) for (let i = 0; i < th; i++) { const a = j * (th + 1) + i, b = a + 1, c = a + th + 1, d = c + 1; idx.push(a, c, b, b, c, d); }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute('aTh', new THREE.Float32BufferAttribute(aTh, 1));
+    g.setAttribute('aV', new THREE.Float32BufferAttribute(aV, 1));
+    g.setIndex(idx);
+    const m = new THREE.Mesh(g, new THREE.ShaderMaterial({ uniforms: U, vertexShader: WALL_VERT, fragmentShader: WALL_FRAG, side: THREE.DoubleSide }));
+    m.frustumCulled = false; scene.add(m);
+  }
+
+  // 空腔
+  const cav = new THREE.Mesh(new THREE.SphereGeometry(1, 48, 32), new THREE.ShaderMaterial({ uniforms: U, vertexShader: CAV_VERT, fragmentShader: CAV_FRAG, side: THREE.BackSide }));
+  cav.scale.setScalar(0.6); cav.position.set(0, -0.58, 0); scene.add(cav);
+
+  // 囊袋
+  const nodeU = Array.from({ length: NN }, () => new THREE.Vector4(0, 1, 0, 1));
+  const SU = {
+    uNodes: { value: nodeU }, uToolD: { value: new THREE.Vector4(0, 1, 0, 0) }, uToolC: { value: new THREE.Vector4(0.2, 0.8, 0.4, 0) },
+    uLower: { value: 1 }, uDamage: { value: 0 }, uTime: U.uTime, uWob: { value: 0 },
+  };
+  const sacGroup = new THREE.Group(); scene.add(sacGroup);
+  const sac = new THREE.Mesh(new THREE.SphereGeometry(1, 96, 64), new THREE.ShaderMaterial({ uniforms: SU, vertexShader: SAC_VERT, fragmentShader: SAC_FRAG }));
+  sac.scale.copy(SAC_SCALE); sacGroup.add(sac);
+  // 與皮膚連結的頸部(開口通道)
+  const neckMat = new THREE.MeshStandardMaterial({ color: 0xf2e6dc, roughness: 0.35 });
+  const neck = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3([new THREE.Vector3(0, 0.40, 0), new THREE.Vector3(0.012, 0.56, 0.01), new THREE.Vector3(0, 0.70, 0)]), 16, 0.04, 10), neckMat);
+  sacGroup.add(neck);
+
+  // 黏連點
+  const nodes = [];
+  for (let i = 0; i < NN; i++) {
+    const y = 1 - (1 - Math.cos(1.95)) * ((i + 0.5) / NN), r = Math.sqrt(1 - y * y), ph = i * 2.399963;
+    nodes.push({ dir: new THREE.Vector3(r * Math.cos(ph), y, r * Math.sin(ph)), adh: 1, nb: [] });
+  }
+  nodes.forEach((a, i) => nodes.forEach((b, j) => { if (i !== j && a.dir.dot(b.dir) > Math.cos(0.72)) a.nb.push(j); }));
+
+  // 黏連纖維
+  const strandN = NN * 3;
+  const strandGeo = new THREE.BufferGeometry();
+  strandGeo.setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(strandN * 6), 3));
+  const strands = new THREE.LineSegments(strandGeo, new THREE.LineBasicMaterial({ color: 0xee9d95, transparent: true, opacity: 0.8 }));
+  strands.frustumCulled = false; scene.add(strands);
+  const strandRand = Array.from({ length: strandN }, () => [Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5]);
+
+  // 角質粒子
+  const PN = 320;
+  const pGeo = new THREE.BufferGeometry();
+  const pPos = new Float32Array(PN * 3), pVel = new Float32Array(PN * 3);
+  pGeo.setAttribute('position', new THREE.BufferAttribute(pPos, 3));
+  const spr = (() => { const c = document.createElement('canvas'); c.width = c.height = 64; const g = c.getContext('2d'); const gr = g.createRadialGradient(32, 32, 2, 32, 32, 30); gr.addColorStop(0, '#fffbe8'); gr.addColorStop(0.7, '#f1e2b4'); gr.addColorStop(1, 'rgba(240,225,180,0)'); g.fillStyle = gr; g.fillRect(0, 0, 64, 64); return new THREE.CanvasTexture(c); })();
+  const pts = new THREE.Points(pGeo, new THREE.PointsMaterial({ size: 0.11, map: spr, transparent: true, depthWrite: false }));
+  pts.frustumCulled = false; pts.visible = false; scene.add(pts);
+
+  /* ---- 狀態 ---- */
+  const S = {
+    phase: 'idle', time: 0, hp: 1, a: 0, aTarget: 0, L: 0, stars: 3, down: false, path: [], A: null,
+    hitDir: null, hitPoint: null, lastHit: null, speed: 0, tool: { press: 0, col: [0.55, 0.55, 0.55] },
+    lift: 0, ext: null, rupt: 0, startT: 0, cutInfo: null, lowerFrac: 1, dragY0: 0, extractDy: 0, flash: 0,
+  };
+  const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
+  const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -0.1);
+  let onResult = () => {};
+
+  function reset() {
+    S.phase = 'incise'; S.time = 0; S.hp = 1; S.a = 0; S.aTarget = 0; S.L = 0; S.down = false; S.path = []; S.A = null;
+    S.lift = 0; S.ext = null; S.rupt = 0; S.cutInfo = null; S.speed = 0; S.flash = 0; S.startT = performance.now();
+    U.uA.value = 0; U.uL.value = 0.001; U.uGuide.value = 1; U.uCut.value = 0; U.uBlood.value = 0;
+    nodes.forEach((n) => (n.adh = 1)); SU.uLower.value = 1; SU.uDamage.value = 0; SU.uToolD.value.w = 0; SU.uToolC.value.w = 0;
+    sacGroup.position.copy(SAC_BASE); sacGroup.rotation.set(0, 0, 0); sacGroup.scale.set(1, 1, 1); sacGroup.visible = true; neck.visible = true;
+    pts.visible = false; strands.visible = true;
+    hud.hint('沿虛線劃開'); hud.progress(null); hud.integrity(null);
+    syncNodes();
+  }
+  function syncNodes() { nodes.forEach((n, i) => nodeU[i].set(n.dir.x, n.dir.y, n.dir.z, n.adh)); }
+
+  function pointerRay(e, rect) {
+    ndc.set(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
+    ray.setFromCamera(ndc, camera);
+  }
+  function inLens(x, z, margin = 0) {
+    const w = S.cutInfo; if (!w || U.uA.value < 0.05) return false;
+    const qx = x - U.uC.value.x, qz = z - U.uC.value.y, d = U.uD.value;
+    const s = (qx * d.x + qz * d.y) / (U.uL.value * 0.5), n = -qx * d.y + qz * d.x;
+    if (Math.abs(s) >= 1) return false;
+    return Math.abs(n) < U.uA.value * U.uHw.value * Math.sqrt(1 - s * s) + margin;
+  }
+  function sacHit(e, rect) {
+    pointerRay(e, rect);
+    const h = ray.intersectObject(sac, false)[0];
+    if (!h) return null;
+    const p = h.point;
+    const skinY = 0.2 * Math.exp(-(p.x * p.x + p.z * p.z) / 0.35);
+    if (p.y < skinY - 0.02 && !inLens(p.x, p.z, 0.06)) return null;
+    const loc = sac.worldToLocal(p.clone()).normalize();
+    return { point: p, dir: loc };
+  }
+
+  /* ---- 輸入 ---- */
+  function down(e, rect) {
+    S.down = true;
+    if (S.phase === 'incise') {
+      pointerRay(e, rect);
+      const p = new THREE.Vector3();
+      if (!ray.ray.intersectPlane(plane, p) || Math.abs(p.x) > 2.2 || Math.abs(p.z) > 1.4) { S.down = false; return; }
+      S.A = new THREE.Vector2(p.x, p.z); S.path = [S.A.clone()];
+      U.uP0.value.copy(S.A); U.uP1.value.copy(S.A); U.uCut.value = 1;
+    } else if (S.phase === 'peel' || S.phase === 'extract') {
+      const h = sacHit(e, rect);
+      S.lastHit = h ? h.point.clone() : null; S.lastT = e.timeStamp; S.lastMoveT = performance.now(); S.dragY0 = e.clientY; S.extractDy = 0; S.speed = 0;
+      S.onSac = !!h;
+    }
+  }
+  function move(e, rect, dt) {
+    pointerRay(e, rect);
+    if (S.phase === 'incise' && S.down && S.A) {
+      const p = new THREE.Vector3();
+      if (ray.ray.intersectPlane(plane, p)) { const v = new THREE.Vector2(p.x, p.z); S.path.push(v); U.uP1.value.copy(v); }
+    } else if (S.phase === 'peel' || S.phase === 'extract') {
+      const h = sacHit(e, rect);
+      S.hitDir = h ? h.dir : null; S.hitPoint = h ? h.point : null;
+      if (S.down && h && S.lastHit && S.phase === 'peel') {
+        const inst = h.point.distanceTo(S.lastHit) / Math.max((e.timeStamp - S.lastT) / 1000, 0.004);
+        S.speed = THREE.MathUtils.lerp(S.speed, Math.min(inst, 6), 0.4);
+      }
+      if (h) { S.lastHit = h.point.clone(); S.lastT = e.timeStamp; S.lastMoveT = performance.now(); } else S.lastHit = null;
+      if (S.down && S.phase === 'extract') S.extractDy = S.dragY0 - e.clientY;
+    }
+  }
+  function up() {
+    if (S.phase === 'incise' && S.down && S.A) finishCut();
+    S.down = false; S.lastHit = null; S.speed = 0; S.extractDy = 0;
+    U.uCut.value = 0;
+  }
+
+  function finishCut() {
+    const A = S.A, B = U.uP1.value.clone(), v = B.clone().sub(A), len = v.length();
+    U.uCut.value = 0;
+    if (len < 0.45) { S.path = []; return; }
+    const d = v.clone().normalize();
+    // 品質評分
+    let dev = 0; S.path.forEach((p) => { const q = p.clone().sub(A); dev = Math.max(dev, Math.abs(q.x * -d.y + q.y * d.x)); });
+    const mid = A.clone().add(B).multiplyScalar(0.5), tq = new THREE.Vector2(0, 0).sub(A);
+    const tp = THREE.MathUtils.clamp(tq.dot(d), 0, len);
+    const pd = tq.sub(d.clone().multiplyScalar(tp)).length();
+    const angle = Math.acos(Math.min(1, Math.abs(d.x))) * 180 / Math.PI;
+    let stars = 3; if (pd > 0.13) stars--; if (dev > 0.1) stars--; if (angle > 35) stars--;
+    S.stars = Math.max(1, stars);
+    S.L = Math.min(2.2, len);
+    U.uC.value.copy(mid); U.uD.value.copy(d); U.uL.value = S.L;
+    U.uHw.value = 0.5 * THREE.MathUtils.clamp(S.L / 1.3, 0.6, 1.15);
+    S.cutInfo = { pd, dev, angle }; U.uGuide.value = 0;
+    S.aTarget = S.L < 1.0 ? 0.4 : 1;
+    if (S.L < 1.0) { hud.hint('切口太短,再劃長一點'); U.uGuide.value = 1; S.phase = 'incise'; }
+    else { S.phase = 'peel'; hud.hint('由上往下,輕掃囊壁'); hud.progress(0); hud.integrity(1); S.startT = performance.now(); }
+  }
+
+  /* ---- 更新 ---- */
+  function freeFrac() { let s = 0; nodes.forEach((n) => (s += 1 - n.adh)); return s / NN; }
+
+  function update(dt, time) {
+    U.uTime.value = time;
+    if (S.phase === 'idle') return;
+    // 切口開啟動畫
+    S.a += (S.aTarget - S.a) * Math.min(1, dt * 5);
+    U.uA.value = S.a < 0.002 ? 0 : S.a;
+
+    // 輕微視差
+    camera.position.set(camBase.x + (hud.mx || 0) * 0.12, camBase.y, camBase.z + (hud.my || 0) * 0.06); camera.lookAt(camLook);
+
+    const sacCenterWorld = new THREE.Vector3();
+    if (S.phase === 'peel' || S.phase === 'extract') {
+      let eff = 0, fast = false;
+      if (S.phase === 'peel' && S.down && S.hitDir && S.onSac !== false) {
+        if (performance.now() - S.lastMoveT > 90) S.speed *= 0.8;
+        if (S.speed > 1.8) { fast = true; S.hp -= (S.speed - 1.8) * dt * 0.14; S.flash = 1; SU.uDamage.value = Math.min(1, SU.uDamage.value + dt * 0.8); }
+        else {
+          const base = S.speed > 0.05 ? 1 : 0.3;
+          nodes.forEach((n) => {
+            if (n.adh <= 0) return;
+            const ang = Math.acos(THREE.MathUtils.clamp(n.dir.dot(S.hitDir), -1, 1));
+            if (ang > 0.58) return;
+            const allowed = n.dir.y > 0.6 || n.nb.some((j) => nodes[j].adh < 0.35);
+            if (!allowed) return;
+            n.adh = Math.max(0, n.adh - 0.85 * (1 - ang / 0.58) * dt * base); eff++;
+          });
+          if (eff) syncNodes();
+        }
+      }
+      // 游標顏色
+      SU.uToolC.value.set(...(fast ? [0.95, 0.2, 0.2] : eff ? [0.15, 0.8, 0.45] : [0.92, 0.92, 0.92]), S.hitDir && S.phase !== 'extract' ? 1 : S.hitDir ? 1 : 0);
+      if (S.hitDir) SU.uToolD.value.set(S.hitDir.x, S.hitDir.y, S.hitDir.z, THREE.MathUtils.lerp(SU.uToolD.value.w, S.down ? 1 : 0.25, 0.3));
+      else SU.uToolD.value.w *= 0.85;
+      SU.uWob.value = THREE.MathUtils.lerp(SU.uWob.value, fast ? 1 : 0, 0.2);
+
+      const frac = freeFrac(), prog = Math.min(1, frac / 0.72);
+      SU.uLower.value = 1 - prog;
+      S.lift += (prog - S.lift) * Math.min(1, dt * 4);
+      if (S.phase === 'peel') {
+        hud.progress(prog); hud.integrity(Math.max(0, S.hp));
+        if (S.hp <= 0) rupture();
+        else if (prog >= 1) { S.phase = 'extract'; hud.hint('向上拖曳,取出囊袋'); nodes.forEach((n) => (n.adh = Math.min(n.adh, 0.0))); syncNodes(); }
+      }
+      if (S.phase === 'extract' && S.down && S.onSac && S.extractDy > 70) startExtract();
+    }
+
+    // 囊袋位置
+    if (S.phase !== 'extracting' && S.phase !== 'done' && S.phase !== 'ruptured') {
+      sacGroup.position.set(SAC_BASE.x, SAC_BASE.y + 0.56 * easeOut(S.lift), SAC_BASE.z);
+      const br = 1 + 0.004 * Math.sin(time * 2.2);
+      sacGroup.scale.set(br, 1 + (br - 1) * 1.5, br);
+    }
+    if (S.phase === 'extracting') {
+      S.ext.t += dt / 1.15; const k = Math.min(1, S.ext.t), e = easeOut(k);
+      sacGroup.position.lerpVectors(S.ext.from, S.ext.to, e); sacGroup.position.y += Math.sin(k * Math.PI) * 0.25;
+      sacGroup.rotation.set(0.5 * e, 0.8 * e, -0.4 * e);
+      neck.visible = k < 0.25;
+      if (k >= 1) { S.phase = 'done'; finish(true); }
+    }
+    if (S.phase === 'ruptured' || S.rupt > 0) updateRupture(dt);
+
+    updateStrands();
+    updateParticles(dt);
+  }
+  const easeOut = (t) => 1 - Math.pow(1 - t, 2.2);
+
+  function updateStrands() {
+    const arr = strandGeo.attributes.position.array;
+    sacGroup.updateMatrixWorld(true);
+    let k = 0;
+    nodes.forEach((n, i) => {
+      for (let m = 0; m < 3; m++, k++) {
+        const jit = strandRand[k], dirJ = n.dir.clone().add(new THREE.Vector3(jit[0], jit[1], jit[2]).multiplyScalar(0.28)).normalize();
+        const a = dirJ.clone().multiply(SAC_SCALE).applyMatrix4(sacGroup.matrixWorld);
+        const b = dirJ.clone().multiplyScalar(0.585).add(SAC_BASE);
+        const t = Math.max(0, n.adh - 0.04);
+        const e = a.clone().lerp(b, t);
+        arr.set([a.x, a.y, a.z, e.x, e.y, e.z], k * 6);
+      }
+    });
+    strandGeo.attributes.position.needsUpdate = true;
+    strands.visible = S.phase === 'peel' || S.phase === 'extract' || S.phase === 'incise';
+  }
+
+  function startExtract() {
+    S.phase = 'extracting'; hud.hint(''); hud.progress(null);
+    S.ext = { t: 0, from: sacGroup.position.clone(), to: new THREE.Vector3(0.15, 1.0, 0.7) };
+    SU.uToolC.value.w = 0; SU.uToolD.value.w = 0; strands.visible = false;
+    U.uBlood.value = 0.5;
+  }
+  function finish(ok) {
+    hud.hint(''); hud.integrity(null);
+    onResult({ ok, hp: Math.max(0, S.hp), stars: S.stars, time: (performance.now() - S.startT) / 1000, cut: S.cutInfo });
+  }
+  function rupture() {
+    S.phase = 'ruptured'; S.rupt = 0.001; hud.hint('');
+    const p = S.hitPoint || sacGroup.position;
+    for (let i = 0; i < PN; i++) {
+      pPos.set([p.x, p.y + 0.05, p.z], i * 3);
+      const a = Math.random() * Math.PI * 2, sp = 0.4 + Math.random() * 1.3;
+      pVel.set([Math.cos(a) * sp, 1.2 + Math.random() * 1.8, Math.sin(a) * sp], i * 3);
+    }
+    pts.visible = true; U.uBlood.value = 0.3; SU.uDamage.value = 1;
+    setTimeout(() => { hud.progress(null); finish(false); }, 1400);
+  }
+  function updateRupture(dt) {
+    S.rupt = Math.min(1, S.rupt + dt / 0.7);
+    const k = easeOut(S.rupt);
+    sacGroup.scale.set(1 + 0.12 * k, 1 - 0.35 * k, 1 + 0.12 * k);
+    sacGroup.position.y = SAC_BASE.y + 0.56 * easeOut(S.lift) - 0.1 * k;
+  }
+  function updateParticles(dt) {
+    if (!pts.visible) return;
+    for (let i = 0; i < PN; i++) {
+      pVel[i * 3 + 1] -= 3.2 * dt;
+      pPos[i * 3] += pVel[i * 3] * dt; pPos[i * 3 + 1] += pVel[i * 3 + 1] * dt; pPos[i * 3 + 2] += pVel[i * 3 + 2] * dt;
+      const sy = 0.2 * Math.exp(-(pPos[i * 3] ** 2 + pPos[i * 3 + 2] ** 2) / 0.35) + 0.01;
+      if (pPos[i * 3 + 1] < sy && !inLens(pPos[i * 3], pPos[i * 3 + 2], 0.02)) { pPos[i * 3 + 1] = sy; pVel[i * 3] *= 0.2; pVel[i * 3 + 1] = 0; pVel[i * 3 + 2] *= 0.2; }
+      else if (pPos[i * 3 + 1] < -1.2) { pPos[i * 3 + 1] = -1.2; pVel.fill(0, i * 3, i * 3 + 3); }
+    }
+    pGeo.attributes.position.needsUpdate = true;
+  }
+
+  function resize(w, h) {
+    camera.aspect = w / h;
+    camBase.set(0, 3.9, 3.3); camBase.multiplyScalar(Math.max(1, 1.55 / camera.aspect));
+    camera.updateProjectionMatrix();
+  }
+
+  return {
+    scene, camera, reset, update, resize, down, move, up, state: S, uniforms: U, nodes,
+    set onResult(f) { onResult = f; },
+    debug: { freeFrac, sac, sacGroup, startExtract, rupture },
+  };
+}

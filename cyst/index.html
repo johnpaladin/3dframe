@@ -3,65 +3,46 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>粉瘤(表皮囊腫)生成過程 3D 圖解</title>
-<meta name="claude:search" content="互動式 3D 皮膚切面圖解,展示表皮囊腫(粉瘤)從正常皮膚到成熟囊腫的五個發展階段。可拖曳滑桿或按播放觀看連續變形,旋轉縮放模型,切換五階段並排總覽。米色醫學插畫風格,附繁體中文標註,類似解剖教學圖。">
+<title>粉瘤摘除遊戲</title>
+<meta name="claude:search" content="3D 手術小遊戲:先看一段皮膚切面動畫,表皮囊腫從無到有長到最大,接著進入遊戲。玩家沿虛線劃開皮膚,再輕輕掃開囊壁、把完整的囊袋剝離並取出,過快會弄破囊壁。米色醫學插畫風格,繁體中文介面,類似模擬手術遊戲。">
 <style>
-  :root{
-    --ink:#3a2f27; --muted:#7b6b5c; --paper:#fbf6ee; --card:#efe0cb; --card2:#e6d2b6; --line:#cdb797; --accent:#b4604f;
-  }
+  :root{ --ink:#3a2f27; --card:#efe0cb; --line:#cdb797; --accent:#b4604f; }
   *{box-sizing:border-box}
-  html,body{margin:0;height:100%;overflow:hidden;color:var(--ink);
+  html,body{margin:0;height:100%;overflow:hidden;color:var(--ink);user-select:none;-webkit-user-select:none;
     font-family:"Noto Sans TC","PingFang TC","Microsoft JhengHei",system-ui,sans-serif;
-    background:radial-gradient(ellipse at 50% 35%,#fffaf1 0%,#f6ecdd 55%,#eadcc6 100%)}
-  #gl{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none}
-  #lines{position:fixed;inset:0;width:100%;height:100%;pointer-events:none}
-  #labels{position:fixed;inset:0;pointer-events:none}
-  .lab{position:absolute;transform:translate(-50%,-50%);white-space:nowrap;font-size:14px;font-weight:600;
-    padding:3px 9px;border-radius:8px;background:rgba(255,252,246,.93);border:1px solid var(--line);
-    box-shadow:0 1px 4px rgba(90,60,30,.12);transition:opacity .15s}
-  .lab small{display:block;font-weight:500;font-size:11px;color:var(--muted)}
-  .lab.layer{background:transparent;border:none;box-shadow:none;font-size:15px;font-weight:700;padding:0}
-  .lab.title{font-size:15px;background:rgba(239,224,203,.95);border-color:#d8c4a4;padding:6px 14px}
-  header{position:fixed;left:0;right:0;top:0;text-align:center;padding:16px 12px 0;pointer-events:none}
-  header h1{margin:0;font-size:clamp(22px,3.4vw,40px);letter-spacing:.04em;font-weight:900}
-  header p{margin:4px 0 0;color:#5b4b3e;font-size:clamp(12px,1.4vw,16px)}
-  #stageCard{margin:12px auto 0;display:inline-block;background:var(--card);border-radius:14px;padding:8px 22px;
-    min-width:min(88vw,420px);box-shadow:0 2px 8px rgba(90,60,30,.12)}
-  #stageCard b{display:block;font-size:clamp(15px,1.7vw,20px)}
-  #stageCard span{font-size:clamp(12px,1.25vw,14px);color:#5b4b3e}
-  #bar{position:fixed;left:50%;bottom:14px;transform:translateX(-50%);display:flex;gap:10px;align-items:center;flex-wrap:wrap;
-    justify-content:center;background:rgba(255,250,241,.92);border:1px solid var(--line);border-radius:16px;padding:9px 14px;
-    box-shadow:0 4px 16px rgba(90,60,30,.18);max-width:96vw}
-  #bar button{font:inherit;font-size:13px;font-weight:600;color:var(--ink);background:var(--card);border:1px solid var(--line);
-    border-radius:10px;padding:6px 11px;cursor:pointer}
-  #bar button:hover{background:var(--card2)}
-  #bar button.on{background:var(--accent);color:#fff;border-color:var(--accent)}
-  #slider{width:min(240px,40vw);accent-color:var(--accent)}
-  #hint{position:fixed;right:14px;top:50%;transform:translateY(-50%);font-size:12px;color:var(--muted);writing-mode:vertical-rl;opacity:.8;pointer-events:none}
+    background:radial-gradient(ellipse at 50% 38%,#fffaf1 0%,#f6ecdd 55%,#e7d6bd 100%)}
+  #gl{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:crosshair}
+  #vig{position:fixed;inset:0;pointer-events:none;background:radial-gradient(ellipse at 50% 50%,transparent 58%,rgba(120,80,50,.28) 100%)}
+  #hud{position:fixed;left:0;right:0;bottom:22px;display:flex;flex-direction:column;align-items:center;gap:10px;pointer-events:none}
+  #hint{min-height:34px;padding:6px 18px;border-radius:20px;background:rgba(255,250,241,.92);border:1px solid var(--line);
+    font-weight:700;font-size:15px;box-shadow:0 2px 10px rgba(90,60,30,.16);transition:opacity .2s}
+  #hint:empty{opacity:0}
+  .bar{width:min(300px,60vw);height:9px;border-radius:6px;background:rgba(90,60,30,.16);overflow:hidden;display:none}
+  .bar i{display:block;height:100%;width:0;border-radius:6px;transition:width .08s}
+  #prog i{background:linear-gradient(90deg,#e8c9a3,#6fbf8a)}
+  #integ{position:fixed;right:18px;top:18px;width:120px;display:none}
+  #integ i{background:linear-gradient(90deg,#d9534f,#e8a85a 40%,#7cc28f)}
+  #integL{position:fixed;right:18px;top:32px;font-size:12px;color:#7b6b5c;display:none}
+  #skip{position:fixed;right:16px;bottom:16px;border:1px solid var(--line);background:rgba(255,250,241,.9);border-radius:16px;padding:6px 14px;
+    font:inherit;font-size:13px;font-weight:600;color:var(--ink);cursor:pointer}
+  #fade{position:fixed;inset:0;background:#f6ecdd;opacity:0;pointer-events:none;transition:opacity .5s}
+  #result{position:fixed;inset:0;display:none;align-items:center;justify-content:center;background:rgba(246,236,221,.55);backdrop-filter:blur(3px)}
+  #result .card{background:#fffaf1;border:1px solid var(--line);border-radius:20px;padding:26px 38px;text-align:center;box-shadow:0 10px 40px rgba(90,60,30,.25);min-width:260px}
+  #result h2{margin:0 0 6px;font-size:26px}
+  #stars{font-size:28px;letter-spacing:6px;color:#e0a63a;margin:4px 0 8px}
+  #stats{font-size:14px;color:#6b5a4c;line-height:1.7;margin-bottom:14px}
+  #again{font:inherit;font-weight:700;font-size:15px;border:none;border-radius:12px;background:var(--accent);color:#fff;padding:9px 26px;cursor:pointer}
   #err{position:fixed;left:10px;top:10px;color:#a00;font:12px monospace;white-space:pre-wrap;max-width:90vw;z-index:9}
 </style>
 </head>
 <body>
 <canvas id="gl"></canvas>
-<svg id="lines"></svg>
-<div id="labels"></div>
-<header>
-  <h1>粉瘤(表皮囊腫)生成過程 3D 圖解</h1>
-  <p>從無到有:表皮囊腫發展的五個階段 (Stages of Epidermoid Cyst Formation)</p>
-  <div id="stageCard"><b id="scTitle"></b><span id="scDesc"></span></div>
-</header>
-<div id="bar">
-  <button data-s="0">① 正常皮膚</button>
-  <button data-s="1">② 毛孔阻塞</button>
-  <button data-s="2">③ 囊壁形成</button>
-  <button data-s="3">④ 囊腫擴大</button>
-  <button data-s="4">⑤ 成熟粉瘤</button>
-  <input id="slider" type="range" min="0" max="4" step="0.001" value="0" aria-label="階段進度">
-  <button id="play">▶ 播放</button>
-  <button id="mode">五階段總覽</button>
-  <button id="tags" class="on">標註</button>
-</div>
-<div id="hint">拖曳旋轉 · 滾輪縮放 · 右鍵平移</div>
+<div id="vig"></div>
+<div id="hud"><div id="hint"></div><div class="bar" id="prog"><i></i></div></div>
+<div id="integL">囊壁</div><div class="bar" id="integ"><i></i></div>
+<button id="skip">略過 ›</button>
+<div id="result"><div class="card"><h2 id="rTitle"></h2><div id="stars"></div><div id="stats"></div><button id="again">再來一次</button></div></div>
+<div id="fade"></div>
 <div id="err"></div>
 <script type="importmap">{"imports":{"three":"./vendor/three.module.js"}}</script>
 <script type="module" src="./main.js"></script>
