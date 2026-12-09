@@ -199,43 +199,138 @@ varying vec2 vL;
 void main(){ vL=position.xy; gl_Position=projectionMatrix*viewMatrix*modelMatrix*vec4(position,1.0); }`;
 const CAP_FRAG = NOISE + /* glsl */`
 precision highp float;
-uniform vec2 uCapC, uCapD; uniform float uU0, uPd, uL, uA, uBlood;
+uniform vec2 uCapC, uCapD, uHitUV;
+uniform float uU0, uPd, uL, uA, uBlood, uTime, uLower, uSacOn;
+uniform vec4 uNodes[${NN}]; uniform vec4 uToolD, uToolC;
+uniform vec3 uJelly, uSacP, uSacS;
 varying vec2 vL;
+
+float shapeR(vec3 d){
+  float bump=0.20*(fbm3(d*1.25+vec3(1.7,0.3,2.1))-0.5)+0.05*(fbm3(d*3.1+4.0)-0.5)+0.012*(vn3(d*6.0)-0.5);
+  vec3 q=d*(1.0+bump); q.x*=1.0+0.12*d.x; q.z*=1.0-0.08*d.x; return length(q);
+}
+float attachAt(vec3 d){
+  float sum=0.0;
+  for(int i=0;i<${NN};i++){ float dd=2.0-2.0*dot(d,uNodes[i].xyz); sum+=uNodes[i].w*exp(-dd/0.16); }
+  sum+=uLower*smoothstep(-0.30,-0.65,d.y)*1.6;
+  return smoothstep(0.12,0.85,1.0-exp(-sum*1.5));
+}
 void main(){
   float u=vL.x, y=vL.y;
   vec2 xz=uCapC+uCapD*u;
   if(abs(xz.x)>2.3||abs(xz.y)>1.55) discard;
   float top=0.2*exp(-dot(xz,xz)/0.35);
-  if(y>top) discard;
-  // 囊袋空腔 + 通往切口的通道
+
   float rC=sqrt(max(0.36-uPd*uPd,0.0));
-  float dist=length(vec2(u-uU0,y+0.58))-rC;
+  float dCav=length(vec2(u-uU0,y+0.58))-rC;
+  float dCh=1.0;
   if(y>-0.14){
     float tt=clamp((top-y)/(top+0.14),0.0,1.0);
     float kk=smoothstep(0.0,1.0,pow(tt,1.0/0.85));
-    float hw=mix(uL*0.5*clamp(uA,0.0,1.2), sqrt(max(0.168-uPd*uPd,0.0)), kk);
-    dist=min(dist, abs(u-mix(0.0,uU0,kk))-hw);
+    dCh=abs(u-mix(0.0,uU0,kk))-mix(uL*0.5*clamp(uA,0.0,1.2), sqrt(max(0.168-uPd*uPd,0.0)), kk);
   }
-  if(dist<0.0) discard;
-  // 皮膚各層
-  float dd=clamp((top-y)/(1.9+top),0.0,1.0);
-  vec3 col=vec3(0.851,0.627,0.612);
-  col=mix(col,vec3(0.91,0.70,0.67),smoothstep(0.0,0.03,dd));
-  col=mix(col,vec3(0.94,0.72,0.68),smoothstep(0.03,0.04,dd));
-  col=mix(col,vec3(0.92,0.647,0.616),smoothstep(0.04,0.10,dd));
-  col=mix(col,vec3(0.94,0.80,0.40),smoothstep(0.49,0.52,dd));
-  col=mix(col,vec3(0.90,0.725,0.28),smoothstep(0.52,0.60,dd));
-  col=mix(col,vec3(0.85,0.553,0.549),smoothstep(0.79,0.84,dd));
-  col=mix(col,vec3(0.725,0.408,0.43),smoothstep(0.84,1.0,dd));
-  float coll=fbm2(vec2(u*2.2,y*9.0)+3.0);
-  col*=0.94+0.12*coll;
-  float fatM=smoothstep(0.49,0.53,dd)*smoothstep(0.84,0.79,dd);
-  vec3 vr=voro(vec2(u,y)*7.0+vec2(1.3,2.7));
-  col=mix(col, mix(vec3(0.99,0.86,0.45),vec3(0.80,0.58,0.20),1.0-smoothstep(0.0,0.07,vr.y)), fatM*0.85);
-  // 切口邊緣:血紅色
-  float rim=smoothstep(0.045,0.0,dist);
-  col=mix(col, vec3(0.70,0.09,0.12), rim*(0.5+0.4*uBlood));
-  col*=0.94;
+  bool inCav=(y<=-0.14 && dCav<0.0);
+  bool inCh=(y>-0.14 && dCh<0.0);
+
+  vec3 col=vec3(0.0); bool drawn=false;
+
+  // ======== 切面中的囊腫:囊壁 / 間隙 / 層狀角質 ========
+  if(uSacOn>0.5){
+    vec3 pw=vec3(xz.x,y,xz.y);
+    vec3 loc=(pw-uSacP)/uSacS-uJelly*0.4;
+    float rho=length(loc); vec3 dir=loc/max(rho,1e-4);
+    float Rb=shapeR(dir)-uToolD.w*0.14*exp(-(2.0-2.0*dot(dir,uToolD.xyz))/0.12);
+    float att=attachAt(dir);
+    float ucs=dot(uSacP.xz-uCapC,uCapD);
+    vec2 q=vec2(u-ucs,y-uSacP.y);
+    float ang=atan(q.y,q.x);
+    float edge=Rb-rho;
+    if(edge>0.0){
+      // --- 囊壁(外環):珍珠灰白,外緣深色輪廓,內緣淡線 ---
+      vec3 wall=mix(vec3(0.86,0.87,0.90),vec3(0.97,0.96,0.96),0.5+0.5*vn2(vec2(ang*9.0,rho*6.0)));
+      wall=mix(wall,vec3(0.93,0.78,0.78),att*0.28);
+      wall=mix(wall,vec3(0.38,0.40,0.46),smoothstep(0.016,0.0,edge));
+      wall=mix(wall,vec3(0.62,0.64,0.70),smoothstep(0.012,0.0,abs(edge-0.078))*0.8);
+      wall*=0.92+0.12*smoothstep(0.0,0.07,edge);
+      // --- 層狀角質:一圈圈起伏的奶油層 ---
+      float r=length(q)/0.46;
+      float warp=0.16*fbm2(q*6.0+1.3)+0.05*sin(ang*3.0+r*6.0);
+      float rr=(r+warp)*13.0; float fr=fract(rr);
+      float fold=smoothstep(0.0,0.5,fr)*smoothstep(1.0,0.5,fr);
+      vec3 ker=mix(vec3(0.93,0.87,0.74),vec3(1.0,0.985,0.95),fold);
+      ker*=1.0-0.20*(smoothstep(0.12,0.0,fr)+smoothstep(0.88,1.0,fr));
+      ker*=0.95+0.07*sin(ang*7.0+r*18.0+warp*10.0)*smoothstep(0.2,0.9,r);
+      float rim=smoothstep(0.0,0.30,edge-0.078);
+      ker*=mix(0.78,1.0,rim);                                   // 貼近囊壁處的暗部
+      vec2 hq=q-vec2(-0.12,0.15); ker+=exp(-dot(hq,hq)/0.022)*0.14;   // 濕潤高光
+      col=mix(ker,wall,smoothstep(0.078+0.008,0.078-0.008,edge));
+      drawn=true;
+    } else if(inCav){
+      // --- 囊壁與組織之間的間隙:黏連時灰白帶纖維,剝開後變深紅 ---
+      float gd=smoothstep(0.0,0.2,-edge);
+      vec3 gc=mix(vec3(0.50,0.12,0.15),vec3(0.83,0.83,0.86),att);
+      gc*=mix(0.55,1.0,smoothstep(0.0,0.10,-edge));
+      float fa=h21(vec2(floor(ang*40.0),3.3));
+      float fl=smoothstep(0.16,0.0,abs(fract(ang*40.0)-0.5-(fa-0.5)*0.5))*step(0.30,fa)*att;
+      gc=mix(gc,vec3(0.98,0.84,0.82),fl*0.75);
+      col=gc; drawn=true;
+    }
+    // 頸部(通往開口的細管)
+    if(!drawn && uPd<0.04){
+      float nh=sqrt(max(0.0016-uPd*uPd,0.0)); float du=abs(u-uU0);
+      float yn0=uSacP.y+0.25, yn1=uSacP.y+0.70;
+      if(du<nh+0.010 && y>yn0 && y<yn1){
+        vec3 nc=mix(vec3(0.99,0.96,0.88),vec3(0.92,0.86,0.74),vn2(vec2(u*80.0,y*10.0)));
+        nc=mix(nc,vec3(0.78,0.79,0.84),smoothstep(nh-0.010,nh,du));
+        nc=mix(nc,vec3(0.38,0.40,0.46),smoothstep(0.004,0.0,abs(du-nh-0.006)));
+        nc=mix(nc,vec3(0.78,0.30,0.30),smoothstep(0.02,0.0,yn1-y)*0.7);
+        col=nc; drawn=true;
+      }
+    }
+  }
+
+  // ======== 周圍組織 ========
+  if(!drawn){
+    if(y>top) discard;
+    if(inCh) discard;
+    if(inCav) discard;                       // 3D 囊袋模式:露出後方空腔
+    float dd=clamp((top-y)/(1.9+top),0.0,1.0);
+    col=vec3(0.851,0.627,0.612);
+    col=mix(col,vec3(0.88,0.62,0.66),smoothstep(0.0,0.02,dd)*smoothstep(0.045,0.02,dd)*0.7);   // 表皮(偏紫的一層)
+    col=mix(col,vec3(0.95,0.78,0.72),smoothstep(0.0,0.008,dd)*smoothstep(0.016,0.008,dd)*0.6);  // 角質層
+    col=mix(col,vec3(0.94,0.69,0.66),smoothstep(0.04,0.10,dd));
+    col=mix(col,vec3(0.94,0.80,0.40),smoothstep(0.49,0.52,dd));
+    col=mix(col,vec3(0.91,0.74,0.30),smoothstep(0.52,0.60,dd));
+    col=mix(col,vec3(0.85,0.553,0.549),smoothstep(0.79,0.84,dd));
+    col=mix(col,vec3(0.725,0.408,0.43),smoothstep(0.84,1.0,dd));
+    // 真皮:彎曲的纖維線
+    float ln=abs(fbm2(vec2(u,y)*vec2(2.6,2.2)+11.0)-0.5);
+    float dermM=smoothstep(0.05,0.10,dd)*smoothstep(0.50,0.46,dd);
+    col*=1.0-0.14*(1.0-smoothstep(0.0,0.013,ln))*dermM;
+    col*=0.95+0.10*fbm2(vec2(u*2.2,y*9.0)+3.0);
+    // 脂肪:橘黃小格
+    float fatM=smoothstep(0.49,0.53,dd)*smoothstep(0.80,0.76,dd);
+    vec3 vr=voro(vec2(u,y)*8.0+vec2(1.3,2.7));
+    vec3 fc=mix(vec3(1.0,0.88,0.50),vec3(0.93,0.70,0.25),smoothstep(0.0,0.5,vr.x));
+    fc=mix(fc,vec3(0.82,0.55,0.18),1.0-smoothstep(0.0,0.07,vr.y));
+    fc+=0.10*smoothstep(0.30,0.05,vr.x);
+    col=mix(col,fc,fatM*0.92);
+    // 脂肪下緣的血管(藍紅細線)
+    float lv=abs(dd-(0.812+0.010*sin(u*6.0)+0.006*sin(u*17.0+1.0)));
+    col=mix(col,vec3(0.78,0.30,0.34),smoothstep(0.011,0.004,lv)*0.8);
+    col=mix(col,vec3(0.32,0.42,0.78),smoothstep(0.0065,0.0015,abs(lv-0.003))*0.95);
+    // 空腔 / 通道的邊緣
+    float de=(y<=-0.14)?abs(dCav):abs(dCh);
+    col=mix(col,vec3(0.70,0.09,0.12),smoothstep(0.045,0.0,de)*(0.45+0.45*uBlood)*(y>-0.14?1.0:0.0));
+    col=mix(col,vec3(0.90,0.90,0.93),smoothstep(0.016,0.0,de)*(y<=-0.14?1.0:0.0)*step(0.5,uSacOn)*0.85);
+    col*=0.95;
+  }
+
+  // 游標環
+  if(uToolC.w>0.5){
+    float dh=length(vec2(u,y)-uHitUV);
+    col=mix(col,uToolC.rgb,smoothstep(0.012,0.0,abs(dh-0.11))*0.9);
+  }
   gl_FragColor=vec4(col,1.0);
 }`;
 
@@ -405,8 +500,15 @@ export function createGame(renderer, hud) {
   const cav = new THREE.Mesh(new THREE.SphereGeometry(1, 48, 32), new THREE.ShaderMaterial({ uniforms: U, vertexShader: CAV_VERT, fragmentShader: CAV_FRAG, side: THREE.BackSide }));
   cav.scale.setScalar(0.6); cav.position.set(0, -0.58, 0); scene.add(cav);
 
+  // 囊袋
+  const nodeU = Array.from({ length: NN }, () => new THREE.Vector4(0, 1, 0, 1));
+  const SU = {
+    uNodes: { value: nodeU }, uToolD: { value: new THREE.Vector4(0, 1, 0, 0) }, uToolC: { value: new THREE.Vector4(0.2, 0.8, 0.4, 0) },
+    uLower: { value: 1 }, uDamage: { value: 0 }, uTime: U.uTime, uWob: { value: 0 }, uJelly: { value: new THREE.Vector3() }, uGrip: { value: new THREE.Vector4(0, 1, 0, 0) }, uGripP: { value: new THREE.Vector3() },
+  };
   // 剖面帽與薄膜
-  const capU = { uCapC: { value: new THREE.Vector2() }, uCapD: { value: new THREE.Vector2(1, 0) }, uU0: { value: 0 }, uPd: { value: 0 } };
+  const capU = { uSacOn: { value: 0 }, uHitUV: { value: new THREE.Vector2(-9, -9) }, uSacP: { value: new THREE.Vector3() }, uSacS: { value: SAC_SCALE.clone() },
+    uNodes: SU.uNodes, uLower: SU.uLower, uToolD: SU.uToolD, uToolC: SU.uToolC, uJelly: SU.uJelly, uCapC: { value: new THREE.Vector2() }, uCapD: { value: new THREE.Vector2(1, 0) }, uU0: { value: 0 }, uPd: { value: 0 } };
   const capGeo = new THREE.PlaneGeometry(4.6, 2.6); capGeo.translate(0, -0.8, 0);
   const cap = new THREE.Mesh(capGeo, new THREE.ShaderMaterial({ uniforms: Object.assign({}, U, capU), vertexShader: CAP_VERT, fragmentShader: CAP_FRAG, side: THREE.DoubleSide }));
   cap.matrixAutoUpdate = false; cap.visible = false; cap.frustumCulled = false; scene.add(cap);
@@ -414,12 +516,7 @@ export function createGame(renderer, hud) {
   const veil = new THREE.Mesh(new THREE.SphereGeometry(1, 40, 28), new THREE.ShaderMaterial({ uniforms: Object.assign({}, U, veilU), vertexShader: VEIL_VERT, fragmentShader: VEIL_FRAG, transparent: true, depthWrite: false }));
   veil.scale.setScalar(0.6); veil.position.set(0, -0.58, 0); veil.visible = false; veil.renderOrder = 5; scene.add(veil);
 
-  // 囊袋
-  const nodeU = Array.from({ length: NN }, () => new THREE.Vector4(0, 1, 0, 1));
-  const SU = {
-    uNodes: { value: nodeU }, uToolD: { value: new THREE.Vector4(0, 1, 0, 0) }, uToolC: { value: new THREE.Vector4(0.2, 0.8, 0.4, 0) },
-    uLower: { value: 1 }, uDamage: { value: 0 }, uTime: U.uTime, uWob: { value: 0 }, uJelly: { value: new THREE.Vector3() }, uGrip: { value: new THREE.Vector4(0, 1, 0, 0) }, uGripP: { value: new THREE.Vector3() },
-  };
+
   const sacGroup = new THREE.Group(); scene.add(sacGroup);
   const sac = new THREE.Mesh(new THREE.SphereGeometry(1, 96, 64), new THREE.ShaderMaterial({ uniforms: SU, vertexShader: SAC_VERT, fragmentShader: SAC_FRAG }));
   sac.scale.copy(SAC_SCALE); sacGroup.add(sac);
@@ -483,7 +580,7 @@ export function createGame(renderer, hud) {
   const S = {
     phase: 'idle', time: 0, hp: 1, a: 0, aTarget: 0, L: 0, stars: 3, down: false, path: [], A: null,
     hitDir: null, hitPoint: null, lastHit: null, speed: 0, tool: { press: 0, col: [0.55, 0.55, 0.55] },
-    secActive: false, sec: 0, orbit: false, camAz: 0, camAzT: 0, secBasis: null,
+    secActive: false, wasPeel: false, sec: 0, orbit: false, camAz: 0, camAzT: 0, secBasis: null,
     gripActive: false, gripDir: new THREE.Vector3(0, 1, 0), gripDx: 0, bloodT: 0, dragX0: 0,
     lift: 0, ext: null, rupt: 0, startT: 0, cutInfo: null, lowerFrac: 1, dragY0: 0, extractDy: 0, flash: 0,
   };
@@ -517,6 +614,18 @@ export function createGame(renderer, hud) {
     if (Math.abs(s) >= 1) return false;
     return Math.abs(n) < U.uA.value * U.uHw.value * Math.sqrt(1 - s * s) + margin;
   }
+  // 剖面模式:把滑鼠對應到切面上的囊腫(整圈囊壁都看得到、都掃得到)
+  function sectionHit(e, rect) {
+    pointerRay(e, rect);
+    const b = S.secBasis; if (!b) return null;
+    const pl = new THREE.Plane().setFromNormalAndCoplanarPoint(new THREE.Vector3(b.n.x, 0, b.n.y), new THREE.Vector3(b.C.x, 0, b.C.y));
+    const p = new THREE.Vector3(); if (!ray.ray.intersectPlane(pl, p)) return null;
+    const loc = p.clone().sub(sacGroup.position).divide(SAC_SCALE);
+    if (loc.length() > 1.5) return null;
+    capU.uHitUV.value.set((p.x - b.C.x) * b.d.x + (p.z - b.C.y) * b.d.y, p.y);
+    return { point: p, dir: loc.normalize() };
+  }
+  const hitFor = (e, rect) => (S.secActive && S.phase === 'peel' ? sectionHit(e, rect) : sacHit(e, rect));
   function sacHit(e, rect) {
     pointerRay(e, rect);
     const h = ray.intersectObject(sac, false)[0];
@@ -539,7 +648,7 @@ export function createGame(renderer, hud) {
       S.A = new THREE.Vector2(p.x, p.z); S.path = [S.A.clone()];
       U.uP0.value.copy(S.A); U.uP1.value.copy(S.A); U.uCut.value = 1;
     } else if (S.phase === 'peel' || S.phase === 'extract') {
-      const h = sacHit(e, rect);
+      const h = hitFor(e, rect);
       S.lastHit = h ? h.point.clone() : null; S.lastT = e.timeStamp; S.lastMoveT = performance.now(); S.dragY0 = e.clientY; S.dragX0 = e.clientX; S.gripActive = false; S.extractDy = 0; S.speed = 0;
       S.onSac = !!h;
       if (h && S.phase === 'peel') SP.jy.v -= 1.6;   // 戳一下,果凍彈一下
@@ -553,7 +662,7 @@ export function createGame(renderer, hud) {
       const p = new THREE.Vector3();
       if (ray.ray.intersectPlane(plane, p)) { const v = new THREE.Vector2(p.x, p.z); S.path.push(v); U.uP1.value.copy(v); }
     } else if (S.phase === 'peel' || S.phase === 'extract') {
-      const h = sacHit(e, rect);
+      const h = hitFor(e, rect);
       S.hitDir = h ? h.dir : null; S.hitPoint = h ? h.point : null;
       if (S.down && h && S.lastHit && S.phase === 'peel') {
         const inst = h.point.distanceTo(S.lastHit) / Math.max((e.timeStamp - S.lastT) / 1000, 0.004);
@@ -589,7 +698,7 @@ export function createGame(renderer, hud) {
     S.cutInfo = { pd, dev, angle }; U.uGuide.value = 0;
     S.aTarget = S.L < 1.0 ? 0.4 : 1; ripple(mid.x, mid.y, 0.028); S.bloodT = 0.35;
     if (S.L < 1.0) { hud.hint('切口太短,再劃長一點'); U.uGuide.value = 1; S.phase = 'incise'; }
-    else { S.phase = 'peel'; startSection(); hud.hint('輕掃囊壁(右鍵拖曳可轉視角)'); hud.progress(0); hud.integrity(1); S.startT = performance.now(); }
+    else { S.phase = 'peel'; startSection(); hud.hint('沿著囊壁外圈輕掃,把囊壁和組織分開'); hud.progress(0); hud.integrity(1); S.startT = performance.now(); }
   }
 
   function startSection() {
@@ -636,7 +745,7 @@ export function createGame(renderer, hud) {
       camera.lookAt(new THREE.Vector3().lerpVectors(camLook, look, e));
       U.uClipO.value = THREE.MathUtils.lerp(4.2, 0, Math.min(1, e * 1.15));
       clipPlane.normal.set(-b.n.x, 0, -b.n.y); clipPlane.constant = b.C.x * b.n.x + b.C.y * b.n.y + U.uClipO.value;
-      veilU.uVeil.value = e;
+      veilU.uVeil.value = S.phase === 'peel' ? 0 : e;
     } else { camera.position.copy(baseP); camera.lookAt(camLook); }
 
     const sacCenterWorld = new THREE.Vector3();
@@ -699,6 +808,13 @@ export function createGame(renderer, hud) {
     }
     if (S.phase === 'ruptured' || S.rupt > 0) updateRupture(dt);
 
+    // 剖面模式:剝離階段只顯示切面中的囊腫(解析繪製),剝完後才換成完整 3D 囊袋
+    {
+      const peelSec = S.secActive && S.phase === 'peel';
+      if (peelSec !== S.wasPeel) { S.wasPeel = peelSec; sac.visible = !peelSec; if (S.phase !== 'extracting' && S.phase !== 'done') neck.visible = !peelSec; if (!peelSec && S.secActive) { SP.jy.v -= 2.5; ripple(0, 0, 0.02); } }
+      capU.uSacOn.value = peelSec ? 1 : 0; capU.uSacP.value.copy(sacGroup.position);
+      if (!(S.hitDir && S.phase === 'peel')) capU.uHitUV.value.set(-9, -9);
+    }
     // 鑷子夾持:夾住處被拉長;放開會彈回
     {
       const hold = S.gripActive || S.phase === 'extracting';
@@ -754,7 +870,7 @@ export function createGame(renderer, hud) {
       }
     });
     strandGeo.attributes.position.needsUpdate = true;
-    strands.visible = S.phase === 'peel' || S.phase === 'extract' || S.phase === 'incise';
+    strands.visible = (S.phase === 'peel' && !S.secActive) || S.phase === 'extract' || S.phase === 'incise';
   }
 
   function startExtract() {
