@@ -32,6 +32,11 @@ vec3 perturb(vec3 N, vec3 p, float h){
 }
 `;
 
+const CLIP = /* glsl */`
+uniform vec2 uClipN, uClipC; uniform float uClipO;
+bool clipped(vec2 xz){ return dot(xz-uClipC,uClipN)>uClipO; }
+`;
+
 const WOUND = /* glsl */`
 uniform vec2 uC, uD; uniform float uL, uA, uHw, uTime;
 uniform vec4 uPress, uRip;
@@ -72,12 +77,13 @@ void main(){
   gl_Position=projectionMatrix*viewMatrix*vec4(vP,1.0);
 }`;
 
-const SKIN_FRAG = WOUND + NOISE + PERTURB + /* glsl */`
+const SKIN_FRAG = CLIP + WOUND + NOISE + PERTURB + /* glsl */`
 precision highp float;
 uniform float uCut, uGuide, uBlood; uniform vec2 uP0, uP1;
 varying vec3 vP; varying vec3 vN; varying vec2 vXZ;
 float segD(vec2 p, vec2 a, vec2 b){ vec2 pa=p-a, ba=b-a; float h=clamp(dot(pa,ba)/max(dot(ba,ba),1e-5),0.,1.); return length(pa-ba*h); }
 void main(){
+  if(clipped(vP.xz)) discard;
   float s,n,e; lens(vXZ,s,n,e);
   float inL=step(abs(s),1.0);
   if(inL>0.5 && e<0.0 && uA>0.002) discard;
@@ -145,11 +151,12 @@ void main(){
   gl_Position=projectionMatrix*viewMatrix*vec4(vP,1.0);
 }`;
 
-const WALL_FRAG = NOISE + /* glsl */`
+const WALL_FRAG = CLIP + NOISE + /* glsl */`
 precision highp float;
 uniform float uBlood;
 varying float vV; varying vec3 vP;
 void main(){
+  if(clipped(vP.xz)) discard;
   vec3 N=normalize(cross(dFdx(vP),dFdy(vP)));
   vec3 V=normalize(cameraPosition-vP); if(dot(N,V)<0.) N=-N;
   float v=vV;
@@ -170,12 +177,13 @@ void main(){
 const CAV_VERT = /* glsl */`
 varying vec3 vWP;
 void main(){ vec4 wp=modelMatrix*vec4(position,1.0); vWP=wp.xyz; gl_Position=projectionMatrix*viewMatrix*wp; }`;
-const CAV_FRAG = NOISE + /* glsl */`
+const CAV_FRAG = CLIP + NOISE + /* glsl */`
 precision highp float;
 uniform float uBlood;
 varying vec3 vWP;
 void main(){
   if(vWP.y>-0.14) discard;
+  if(clipped(vWP.xz)) discard;
   float t=smoothstep(-0.14,-1.1,vWP.y);
   vec3 col=mix(vec3(0.88,0.44,0.44), vec3(0.40,0.11,0.14), t);
   col*=0.85+0.3*fbm3(vWP*11.0);
@@ -183,6 +191,68 @@ void main(){
   col=mix(col, vec3(0.70,0.18,0.22), vein*0.35);
   col=mix(col, vec3(0.55,0.03,0.06), uBlood*0.7);
   gl_FragColor=vec4(col,1.0);
+}`;
+
+/* ---------------- 剖面帽(皮膚切面) ---------------- */
+const CAP_VERT = /* glsl */`
+varying vec2 vL;
+void main(){ vL=position.xy; gl_Position=projectionMatrix*viewMatrix*modelMatrix*vec4(position,1.0); }`;
+const CAP_FRAG = NOISE + /* glsl */`
+precision highp float;
+uniform vec2 uCapC, uCapD; uniform float uU0, uPd, uL, uA, uBlood;
+varying vec2 vL;
+void main(){
+  float u=vL.x, y=vL.y;
+  vec2 xz=uCapC+uCapD*u;
+  if(abs(xz.x)>2.3||abs(xz.y)>1.55) discard;
+  float top=0.2*exp(-dot(xz,xz)/0.35);
+  if(y>top) discard;
+  // 囊袋空腔 + 通往切口的通道
+  float rC=sqrt(max(0.36-uPd*uPd,0.0));
+  float dist=length(vec2(u-uU0,y+0.58))-rC;
+  if(y>-0.14){
+    float tt=clamp((top-y)/(top+0.14),0.0,1.0);
+    float kk=smoothstep(0.0,1.0,pow(tt,1.0/0.85));
+    float hw=mix(uL*0.5*clamp(uA,0.0,1.2), sqrt(max(0.168-uPd*uPd,0.0)), kk);
+    dist=min(dist, abs(u-mix(0.0,uU0,kk))-hw);
+  }
+  if(dist<0.0) discard;
+  // 皮膚各層
+  float dd=clamp((top-y)/(1.9+top),0.0,1.0);
+  vec3 col=vec3(0.851,0.627,0.612);
+  col=mix(col,vec3(0.91,0.70,0.67),smoothstep(0.0,0.03,dd));
+  col=mix(col,vec3(0.94,0.72,0.68),smoothstep(0.03,0.04,dd));
+  col=mix(col,vec3(0.92,0.647,0.616),smoothstep(0.04,0.10,dd));
+  col=mix(col,vec3(0.94,0.80,0.40),smoothstep(0.49,0.52,dd));
+  col=mix(col,vec3(0.90,0.725,0.28),smoothstep(0.52,0.60,dd));
+  col=mix(col,vec3(0.85,0.553,0.549),smoothstep(0.79,0.84,dd));
+  col=mix(col,vec3(0.725,0.408,0.43),smoothstep(0.84,1.0,dd));
+  float coll=fbm2(vec2(u*2.2,y*9.0)+3.0);
+  col*=0.94+0.12*coll;
+  float fatM=smoothstep(0.49,0.53,dd)*smoothstep(0.84,0.79,dd);
+  vec3 vr=voro(vec2(u,y)*7.0+vec2(1.3,2.7));
+  col=mix(col, mix(vec3(0.99,0.86,0.45),vec3(0.80,0.58,0.20),1.0-smoothstep(0.0,0.07,vr.y)), fatM*0.85);
+  // 切口邊緣:血紅色
+  float rim=smoothstep(0.045,0.0,dist);
+  col=mix(col, vec3(0.70,0.09,0.12), rim*(0.5+0.4*uBlood));
+  col*=0.94;
+  gl_FragColor=vec4(col,1.0);
+}`;
+
+/* ---------------- 空腔前側薄膜(切開後仍能看出囊袋被組織包住) ---------------- */
+const VEIL_VERT = /* glsl */`
+varying vec3 vWP; varying vec3 vNn;
+void main(){ vec4 wp=modelMatrix*vec4(position,1.0); vWP=wp.xyz; vNn=normalize(mat3(modelMatrix)*position); gl_Position=projectionMatrix*viewMatrix*wp; }`;
+const VEIL_FRAG = CLIP + /* glsl */`
+precision highp float;
+uniform float uVeil;
+varying vec3 vWP; varying vec3 vNn;
+void main(){
+  if(vWP.y>-0.14) discard;
+  if(dot(vWP.xz-uClipC,uClipN)<=0.0) discard;
+  vec3 V=normalize(cameraPosition-vWP);
+  float f=pow(1.0-max(dot(normalize(vNn),V),0.0),2.0);
+  gl_FragColor=vec4(vec3(0.95,0.52,0.52), uVeil*(0.07+0.42*f));
 }`;
 
 /* ---------------- 囊袋(核心) ---------------- */
@@ -294,7 +364,10 @@ export function createGame(renderer, hud) {
     uCut: { value: 0 }, uP0: { value: new THREE.Vector2() }, uP1: { value: new THREE.Vector2() },
     uGuide: { value: 1 }, uTime: { value: 0 }, uBlood: { value: 0 },
     uPress: { value: new THREE.Vector4() }, uRip: { value: new THREE.Vector4() },
+    uClipN: { value: new THREE.Vector2(0, 1) }, uClipC: { value: new THREE.Vector2() }, uClipO: { value: 99 },
   };
+  renderer.localClippingEnabled = true;
+  const clipPlane = new THREE.Plane(new THREE.Vector3(0, 0, -1), 1000);
 
   // 皮膚
   const skinGeo = new THREE.PlaneGeometry(4.6, 3.1, 230, 156); skinGeo.rotateX(-Math.PI / 2);
@@ -307,11 +380,11 @@ export function createGame(renderer, hud) {
     [[0, '#d9a09c'], [0.03, '#e8b3ab'], [0.04, '#f0b8ae'], [0.50, '#eaa59d'], [0.52, '#f0cc66'], [0.80, '#e6b948'], [0.84, '#d98d8c'], [1, '#b9686e']].forEach(([p, col]) => gr.addColorStop(p, col));
     g.fillStyle = gr; g.fillRect(0, 0, 8, 256);
     const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
-    const mat = new THREE.MeshBasicMaterial({ map: tex, side: THREE.DoubleSide });
+    const mat = new THREE.MeshBasicMaterial({ map: tex, side: THREE.DoubleSide, clippingPlanes: [clipPlane] });
     const hx = 2.3, hz = 1.55, H = 1.9;
     const mk = (w, px, pz, ry) => { const m = new THREE.Mesh(new THREE.PlaneGeometry(w, H), mat); m.position.set(px, -H / 2, pz); m.rotation.y = ry; scene.add(m); };
     mk(2 * hx, 0, hz, 0); mk(2 * hx, 0, -hz, Math.PI); mk(2 * hz, hx, 0, Math.PI / 2); mk(2 * hz, -hx, 0, -Math.PI / 2);
-    const floor = new THREE.Mesh(new THREE.PlaneGeometry(2 * hx, 2 * hz), new THREE.MeshBasicMaterial({ color: 0xb9686e })); floor.rotation.x = -Math.PI / 2; floor.position.y = -H; scene.add(floor);
+    const floor = new THREE.Mesh(new THREE.PlaneGeometry(2 * hx, 2 * hz), new THREE.MeshBasicMaterial({ color: 0xb9686e, clippingPlanes: [clipPlane] })); floor.rotation.x = -Math.PI / 2; floor.position.y = -H; scene.add(floor);
   }
 
   // 切口壁
@@ -331,6 +404,15 @@ export function createGame(renderer, hud) {
   // 空腔
   const cav = new THREE.Mesh(new THREE.SphereGeometry(1, 48, 32), new THREE.ShaderMaterial({ uniforms: U, vertexShader: CAV_VERT, fragmentShader: CAV_FRAG, side: THREE.BackSide }));
   cav.scale.setScalar(0.6); cav.position.set(0, -0.58, 0); scene.add(cav);
+
+  // 剖面帽與薄膜
+  const capU = { uCapC: { value: new THREE.Vector2() }, uCapD: { value: new THREE.Vector2(1, 0) }, uU0: { value: 0 }, uPd: { value: 0 } };
+  const capGeo = new THREE.PlaneGeometry(4.6, 2.6); capGeo.translate(0, -0.8, 0);
+  const cap = new THREE.Mesh(capGeo, new THREE.ShaderMaterial({ uniforms: Object.assign({}, U, capU), vertexShader: CAP_VERT, fragmentShader: CAP_FRAG, side: THREE.DoubleSide }));
+  cap.matrixAutoUpdate = false; cap.visible = false; cap.frustumCulled = false; scene.add(cap);
+  const veilU = { uVeil: { value: 0 } };
+  const veil = new THREE.Mesh(new THREE.SphereGeometry(1, 40, 28), new THREE.ShaderMaterial({ uniforms: Object.assign({}, U, veilU), vertexShader: VEIL_VERT, fragmentShader: VEIL_FRAG, transparent: true, depthWrite: false }));
+  veil.scale.setScalar(0.6); veil.position.set(0, -0.58, 0); veil.visible = false; veil.renderOrder = 5; scene.add(veil);
 
   // 囊袋
   const nodeU = Array.from({ length: NN }, () => new THREE.Vector4(0, 1, 0, 1));
@@ -401,6 +483,7 @@ export function createGame(renderer, hud) {
   const S = {
     phase: 'idle', time: 0, hp: 1, a: 0, aTarget: 0, L: 0, stars: 3, down: false, path: [], A: null,
     hitDir: null, hitPoint: null, lastHit: null, speed: 0, tool: { press: 0, col: [0.55, 0.55, 0.55] },
+    secActive: false, sec: 0, orbit: false, camAz: 0, camAzT: 0, secBasis: null,
     gripActive: false, gripDir: new THREE.Vector3(0, 1, 0), gripDx: 0, bloodT: 0, dragX0: 0,
     lift: 0, ext: null, rupt: 0, startT: 0, cutInfo: null, lowerFrac: 1, dragY0: 0, extractDy: 0, flash: 0,
   };
@@ -413,6 +496,7 @@ export function createGame(renderer, hud) {
     Object.values(SP).forEach((o) => { o.x = 0; o.v = 0; }); rip.a = 0; prevPos.copy(SAC_BASE);
     S.lift = 0; S.ext = null; S.rupt = 0; S.cutInfo = null; S.speed = 0; S.flash = 0; S.startT = performance.now();
     S.gripActive = false; S.bloodT = 0; forceps.visible = false; SU.uGrip.value.w = 0;
+    S.secActive = false; S.sec = 0; S.orbit = false; S.camAz = 0; S.camAzT = 0; cap.visible = false; veil.visible = false; U.uClipO.value = 99; clipPlane.constant = 1000;
     U.uA.value = 0; U.uL.value = 0.001; U.uGuide.value = 1; U.uCut.value = 0; U.uBlood.value = 0;
     nodes.forEach((n) => (n.adh = 1)); SU.uLower.value = 1; SU.uDamage.value = 0; SU.uToolD.value.w = 0; SU.uToolC.value.w = 0;
     sacGroup.position.copy(SAC_BASE); sacGroup.rotation.set(0, 0, 0); sacGroup.scale.set(1, 1, 1); sacGroup.visible = true; neck.visible = true;
@@ -439,13 +523,14 @@ export function createGame(renderer, hud) {
     if (!h) return null;
     const p = h.point;
     const skinY = 0.2 * Math.exp(-(p.x * p.x + p.z * p.z) / 0.35);
-    if (p.y < skinY - 0.02 && !inLens(p.x, p.z, 0.06)) return null;
+    if (!S.secActive && p.y < skinY - 0.02 && !inLens(p.x, p.z, 0.06)) return null;
     const loc = sac.worldToLocal(p.clone()).normalize();
     return { point: p, dir: loc };
   }
 
   /* ---- 輸入 ---- */
   function down(e, rect) {
+    if (e.button === 2) { S.orbit = true; return; }
     S.down = true;
     if (S.phase === 'incise') {
       pointerRay(e, rect);
@@ -462,6 +547,7 @@ export function createGame(renderer, hud) {
     }
   }
   function move(e, rect, dt) {
+    if (S.orbit) { S.camAzT = THREE.MathUtils.clamp(S.camAzT + (e.movementX || 0) * 0.006, -1.3, 1.3); return; }
     pointerRay(e, rect);
     if (S.phase === 'incise' && S.down && S.A) {
       const p = new THREE.Vector3();
@@ -478,6 +564,7 @@ export function createGame(renderer, hud) {
     }
   }
   function up() {
+    S.orbit = false;
     if (S.phase === 'incise' && S.down && S.A) finishCut();
     S.down = false; S.lastHit = null; S.speed = 0; S.extractDy = 0; S.gripDx = 0; if (S.phase !== 'extracting') S.gripActive = false;
     U.uCut.value = 0;
@@ -502,7 +589,19 @@ export function createGame(renderer, hud) {
     S.cutInfo = { pd, dev, angle }; U.uGuide.value = 0;
     S.aTarget = S.L < 1.0 ? 0.4 : 1; ripple(mid.x, mid.y, 0.028); S.bloodT = 0.35;
     if (S.L < 1.0) { hud.hint('切口太短,再劃長一點'); U.uGuide.value = 1; S.phase = 'incise'; }
-    else { S.phase = 'peel'; hud.hint('由上往下,輕掃囊壁'); hud.progress(0); hud.integrity(1); S.startT = performance.now(); }
+    else { S.phase = 'peel'; startSection(); hud.hint('輕掃囊壁(右鍵拖曳可轉視角)'); hud.progress(0); hud.integrity(1); S.startT = performance.now(); }
+  }
+
+  function startSection() {
+    const C = U.uC.value.clone(), d = U.uD.value.clone();
+    let nx = -d.y, nz = d.x;
+    if (nz < 0) { d.multiplyScalar(-1); nx = -nx; nz = -nz; }     // 法向朝向鏡頭這側
+    S.secBasis = { d, n: new THREE.Vector2(nx, nz), C };
+    U.uClipN.value.set(nx, nz); U.uClipC.value.copy(C);
+    capU.uCapC.value.copy(C); capU.uCapD.value.copy(d);
+    capU.uU0.value = -(C.x * d.x + C.y * d.y); capU.uPd.value = -(C.x * nx + C.y * nz);
+    cap.matrix.makeBasis(new THREE.Vector3(d.x, 0, d.y), new THREE.Vector3(0, 1, 0), new THREE.Vector3(nx, 0, nz)); cap.matrix.setPosition(C.x, 0, C.y);
+    cap.visible = true; veil.visible = true; S.secActive = true; S.sec = 0;
   }
 
   /* ---- 更新 ---- */
@@ -524,7 +623,21 @@ export function createGame(renderer, hud) {
     U.uRip.value.set(rip.x, rip.z, rip.a * Math.exp(-rip.t * 2.4), rip.t);
 
     // 輕微視差
-    camera.position.set(camBase.x + (hud.mx || 0) * 0.12, camBase.y, camBase.z + (hud.my || 0) * 0.06); camera.lookAt(camLook);
+    const baseP = new THREE.Vector3(camBase.x + (hud.mx || 0) * 0.12, camBase.y, camBase.z + (hud.my || 0) * 0.06);
+    if (S.secActive) {
+      S.sec = Math.min(1, S.sec + dt / 1.4);
+      const e = S.sec * S.sec * (3 - 2 * S.sec);
+      S.camAz += (S.camAzT - S.camAz) * Math.min(1, dt * 6);
+      const b = S.secBasis, R = 5.2 * Math.max(1, 1.5 / camera.aspect), el = 0.30;
+      const dirH = new THREE.Vector3(b.n.x, 0, b.n.y).multiplyScalar(Math.cos(S.camAz)).add(new THREE.Vector3(b.d.x, 0, b.d.y).multiplyScalar(Math.sin(S.camAz)));
+      const look = new THREE.Vector3(0, -0.52, 0);
+      const secP = look.clone().add(dirH.multiplyScalar(R * Math.cos(el))).add(new THREE.Vector3(0, R * Math.sin(el), 0));
+      camera.position.lerpVectors(baseP, secP, e);
+      camera.lookAt(new THREE.Vector3().lerpVectors(camLook, look, e));
+      U.uClipO.value = THREE.MathUtils.lerp(4.2, 0, Math.min(1, e * 1.15));
+      clipPlane.normal.set(-b.n.x, 0, -b.n.y); clipPlane.constant = b.C.x * b.n.x + b.C.y * b.n.y + U.uClipO.value;
+      veilU.uVeil.value = e;
+    } else { camera.position.copy(baseP); camera.lookAt(camLook); }
 
     const sacCenterWorld = new THREE.Vector3();
     if (S.phase === 'peel' || S.phase === 'extract') {
@@ -560,7 +673,7 @@ export function createGame(renderer, hud) {
       stepSpring(SP.nx, nxT, 55, 6, dt); stepSpring(SP.nz, nzT, 55, 6, dt);
       SU.uWob.value = THREE.MathUtils.lerp(SU.uWob.value, fast ? 1 : eff ? 0.3 : 0, 0.2);
 
-      const frac = freeFrac(), prog = Math.min(1, frac / 0.40);
+      const frac = freeFrac(), prog = Math.min(1, frac / 0.42);
       SU.uLower.value = 1 - prog;
       S.lift += (prog - S.lift) * Math.min(1, dt * 4);
       if (S.phase === 'peel') {

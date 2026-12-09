@@ -63,6 +63,7 @@ $('skip').addEventListener('click', toGame);
 $('again').addEventListener('click', replay);
 
 const rect = () => canvas.getBoundingClientRect();
+canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 canvas.addEventListener('pointerdown', (e) => { if (mode !== 'game') return; canvas.setPointerCapture(e.pointerId); game.down(e, rect()); });
 canvas.addEventListener('pointermove', (e) => {
   hud.mx = (e.clientX / innerWidth - 0.5) * 2; hud.my = (e.clientY / innerHeight - 0.5) * 2;
