@@ -469,7 +469,7 @@ export function createGame(renderer, hud) {
       else SU.uToolD.value.w *= 0.85;
       SU.uWob.value = THREE.MathUtils.lerp(SU.uWob.value, fast ? 1 : 0, 0.2);
 
-      const frac = freeFrac(), prog = Math.min(1, frac / 0.72);
+      const frac = freeFrac(), prog = Math.min(1, frac / 0.40);
       SU.uLower.value = 1 - prog;
       S.lift += (prog - S.lift) * Math.min(1, dt * 4);
       if (S.phase === 'peel') {
