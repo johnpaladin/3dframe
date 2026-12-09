@@ -234,7 +234,7 @@ void main(){
   float att=smoothstep(0.12,0.85,1.0-exp(-sum*1.5));
 
   vec3 N=normalize(vWN);
-  float hgt=fbm3(d*11.0)*0.012;
+  float hgt=fbm3(d*8.0)*0.004;
   N=perturb(N,vWP,hgt);
   vec3 V=normalize(cameraPosition-vWP);
   float fres=pow(1.0-max(dot(N,V),0.0),3.0);
@@ -242,7 +242,7 @@ void main(){
   // 囊壁(已剝離):珍珠白、濕亮、可見微血管,透出內部角質
   vec3 wall=vec3(0.985,0.925,0.72);
   float vn=abs(fbm3(d*7.0+3.0)-0.5);
-  wall=mix(wall, vec3(0.90,0.50,0.44), smoothstep(0.03,0.0,vn)*0.38);
+  wall=mix(wall, vec3(0.90,0.50,0.44), smoothstep(0.022,0.0,vn)*0.16);
   wall=mix(wall, vec3(0.99,0.84,0.46), 0.34*(1.0-fres));
   wall=mix(wall, vec3(1.0,0.96,0.84), fres*0.40);
 
@@ -375,8 +375,11 @@ export function createGame(renderer, hud) {
   const forceps = new THREE.Group();
   {
     const fm = new THREE.MeshStandardMaterial({ color: 0xdfe3e8, metalness: 0.55, roughness: 0.3 });
-    const g = new THREE.BoxGeometry(0.024, 0.012, 1.3); g.translate(0, 0, 0.65);
-    const a = new THREE.Mesh(g, fm), b = new THREE.Mesh(g, fm); forceps.add(a, b); forceps.userData = { a, b };
+    const g = new THREE.BoxGeometry(0.075, 0.022, 1.0); g.translate(0.0375, 0, 0.5);
+    const g2 = new THREE.BoxGeometry(0.075, 0.022, 1.0); g2.translate(-0.0375, 0, 0.5);
+    const a = new THREE.Mesh(g, fm), b = new THREE.Mesh(g2, fm); forceps.add(a, b); forceps.userData = { a, b };
+    const tipM = new THREE.MeshStandardMaterial({ color: 0x8e949c, metalness: 0.6, roughness: 0.4 });
+    [0.0375, -0.0375].forEach((x) => { const t = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.03, 0.12), tipM); t.position.set(x, 0, 0.06); (x > 0 ? a : b).add(t); });
     forceps.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), new THREE.Vector3(0.55, 0.78, 0.5).normalize());
     forceps.visible = false; scene.add(forceps);
   }
@@ -598,9 +601,9 @@ export function createGame(renderer, hud) {
       SU.uGrip.value.set(S.gripDir.x, S.gripDir.y, S.gripDir.z, Math.max(0, SP.gw.x));
       SU.uGripP.value.set(SP.gx.x, SP.gy.x, SP.gz.x);
       // 鑷子位置
-      let target = null, open = 0.075;
+      let target = null, open = 0.16;
       if ((S.phase === 'extract' || S.phase === 'extracting')) {
-        if (hold) { target = sac.localToWorld(S.gripDir.clone().add(SU.uGripP.value)); open = 0.012; }
+        if (hold) { target = sac.localToWorld(S.gripDir.clone().add(SU.uGripP.value)); open = 0.0; }
         else if (S.hitPoint && S.phase === 'extract') target = S.hitPoint;
       }
       forceps.visible = !!target && S.phase !== 'done';
